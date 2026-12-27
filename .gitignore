@@ -1,0 +1,6 @@
+alfredmirage
+test_suite
+*.o
+*.so
+dist/
+.DS_Store

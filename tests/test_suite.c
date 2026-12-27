@@ -1,0 +1,257 @@
+#define _GNU_SOURCE
+#include "../src/dns_cache.h"
+#include "../src/mirage.h"
+#include "../src/proxy.h"
+#include "../src/tls_craft.h"
+
+#include <arpa/inet.h>
+#include <assert.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static void test_decoy_exact_length_and_sni_parse(void) {
+    size_t lengths[] = {175, 220, 300, 517, 1200, 1789};
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        size_t len = lengths[i];
+        uint8_t *buf = (uint8_t *)calloc(1, len);
+        assert(buf);
+        size_t n = tls_build_decoy_hello("www.cloudflare.com", buf, len);
+        assert(n == len);
+
+        tls_hello_info_t info;
+        assert(tls_parse_client_hello(buf, len, &info) == 1);
+        assert(info.is_client_hello == 1);
+        assert(strcmp(info.sni_host, "www.cloudflare.com") == 0);
+        assert(info.sni_len == strlen("www.cloudflare.com"));
+        assert(memcmp(buf + info.sni_offset, "www.cloudflare.com", info.sni_len) == 0);
+
+        size_t rec_len = ((size_t)buf[3] << 8) | buf[4];
+        assert(5 + rec_len == len);
+        size_t hs_len = ((size_t)buf[6] << 16) | ((size_t)buf[7] << 8) | buf[8];
+        assert(4 + hs_len == rec_len);
+        free(buf);
+    }
+    /* Non-TLS traffic must not trigger mirage. */
+    const uint8_t http_get[] = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    tls_hello_info_t info;
+    assert(tls_parse_client_hello(http_get, sizeof(http_get) - 1, &info) == 0);
+    printf("PASS: test_decoy_exact_length_and_sni_parse\n");
+}
+
+static void test_prefix_ttl_and_split_learning(void) {
+    mirage_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.ttl = 6;
+    mirage_engine_init(&cfg);
+
+    struct sockaddr_in p4;
+    memset(&p4, 0, sizeof(p4));
+    p4.sin_family = AF_INET;
+    inet_pton(AF_INET, "104.16.132.229", &p4.sin_addr);
+
+    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 6);
+    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 0);
+
+    /* First fail with ttl_too_high lowers cached TTL from 6 -> 5. */
+    mirage_prefix_record_mirage_fail((struct sockaddr *)&p4, 1, 6);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 5);
+    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 0);
+
+    /* Second consecutive fail switches prefix to prefer split. */
+    mirage_prefix_record_mirage_fail((struct sockaddr *)&p4, 1, 5);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 4);
+    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 1);
+
+    /* Same /24 neighbor shares learned prefix state. */
+    inet_pton(AF_INET, "104.16.132.10", &p4.sin_addr);
+    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 1);
+
+    /* Success resets failure count and restores mirage preference. */
+    mirage_prefix_record_success((struct sockaddr *)&p4, 1, 4);
+    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 0);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 4);
+
+    /* IPv6 /48 prefix tracking works identically. */
+    struct sockaddr_in6 p6;
+    memset(&p6, 0, sizeof(p6));
+    p6.sin6_family = AF_INET6;
+    inet_pton(AF_INET6, "2606:4700:4700::1111", &p6.sin6_addr);
+    mirage_prefix_record_mirage_fail((struct sockaddr *)&p6, 1, 7);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p6, 7) == 6);
+    printf("PASS: test_prefix_ttl_and_split_learning\n");
+}
+
+static void test_host_port_parser(void) {
+    char host[256];
+    uint16_t port = 0;
+
+    assert(proxy_parse_host_port("example.com:443", 80, host, sizeof(host), &port) == 0);
+    assert(strcmp(host, "example.com") == 0 && port == 443);
+
+    assert(proxy_parse_host_port("example.com", 443, host, sizeof(host), &port) == 0);
+    assert(strcmp(host, "example.com") == 0 && port == 443);
+
+    assert(proxy_parse_host_port("[::1]:10820", 80, host, sizeof(host), &port) == 0);
+    assert(strcmp(host, "::1") == 0 && port == 10820);
+
+    assert(proxy_parse_host_port("[2606:4700::1]", 443, host, sizeof(host), &port) == 0);
+    assert(strcmp(host, "2606:4700::1") == 0 && port == 443);
+
+    assert(proxy_parse_host_port("bad:99999", 80, host, sizeof(host), &port) != 0);
+    printf("PASS: test_host_port_parser\n");
+}
+
+static int bind_ephemeral(int *port_out) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(fd >= 0);
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in s;
+    memset(&s, 0, sizeof(s));
+    s.sin_family = AF_INET;
+    s.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    s.sin_port = 0;
+    assert(bind(fd, (struct sockaddr *)&s, sizeof(s)) == 0);
+    socklen_t sl = sizeof(s);
+    assert(getsockname(fd, (struct sockaddr *)&s, &sl) == 0);
+    *port_out = ntohs(s.sin_port);
+    assert(listen(fd, 8) == 0);
+    return fd;
+}
+
+typedef struct {
+    int lfd;
+    uint8_t received[1024];
+    size_t received_len;
+} echo_args_t;
+
+static void *echo_tls_server(void *arg) {
+    echo_args_t *ea = (echo_args_t *)arg;
+    for (int iter = 0; iter < 2; iter++) {
+        int cfd = accept(ea->lfd, NULL, NULL);
+        if (cfd < 0) break;
+        size_t total = 0;
+        uint8_t tmp[512];
+        while (total < 1024) {
+            ssize_t n = recv(cfd, tmp, sizeof(tmp), 0);
+            if (n <= 0) break;
+            if (total + (size_t)n <= sizeof(ea->received)) {
+                memcpy(ea->received + total, tmp, (size_t)n);
+            }
+            total += (size_t)n;
+            /* Once we received a ClientHello record, echo back a fake ServerHello header. */
+            if (total >= 5 && tmp[0] == 0x16) {
+                /* Wait until full record arrives */
+            }
+            if (total >= 5 + (((size_t)ea->received[3] << 8) | ea->received[4])) {
+                uint8_t sh[] = {0x16, 0x03, 0x03, 0x00, 0x04, 0x02, 0x00, 0x00, 0x00};
+                send(cfd, sh, sizeof(sh), MSG_NOSIGNAL);
+                break;
+            }
+        }
+        ea->received_len = total;
+        close(cfd);
+    }
+    return NULL;
+}
+
+static volatile sig_atomic_t g_test_stop = 0;
+
+static void *run_proxy_thread(void *arg) {
+    proxy_serve((const proxy_config_t *)arg, &g_test_stop);
+    return NULL;
+}
+
+static void test_mixed_proxy_and_sni_split_e2e(void) {
+    int echo_port = 0;
+    int echo_lfd = bind_ephemeral(&echo_port);
+    echo_args_t ea;
+    memset(&ea, 0, sizeof(ea));
+    ea.lfd = echo_lfd;
+    pthread_t eth;
+    assert(pthread_create(&eth, NULL, echo_tls_server, &ea) == 0);
+
+    int proxy_port = 0;
+    int tmp_lfd = bind_ephemeral(&proxy_port);
+    close(tmp_lfd);
+
+    proxy_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.bind_addr, "127.0.0.1");
+    cfg.port = proxy_port;
+    cfg.connect_timeout_ms = 3000;
+    cfg.max_conns = 32;
+    cfg.mirage.mode = MIRAGE_MODE_SPLIT;
+    cfg.mirage.ttl = 6;
+    cfg.mirage.auto_ttl = 1;
+    cfg.mirage.split_delay_ms = 2;
+    strcpy(cfg.mirage.work_dir, "/tmp");
+
+    g_test_stop = 0;
+    pthread_t pth;
+    assert(pthread_create(&pth, NULL, run_proxy_thread, &cfg) == 0);
+    usleep(150000);
+
+    /* Craft a valid TLS ClientHello targeting blocked.example.com */
+    uint8_t hello[260];
+    size_t hlen = tls_build_decoy_hello("blocked.example.com", hello, sizeof(hello));
+    assert(hlen == sizeof(hello));
+
+    /* 1. SOCKS5 CONNECT + SNI split */
+    struct sockaddr_in pa;
+    memset(&pa, 0, sizeof(pa));
+    pa.sin_family = AF_INET;
+    pa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    pa.sin_port = htons((uint16_t)proxy_port);
+
+    int sc = socket(AF_INET, SOCK_STREAM, 0);
+    assert(connect(sc, (struct sockaddr *)&pa, sizeof(pa)) == 0);
+    const uint8_t greet[] = {0x05, 0x01, 0x00};
+    assert(net_write_all(sc, greet, 3) == 0);
+    uint8_t gresp[2];
+    assert(recv(sc, gresp, 2, MSG_WAITALL) == 2 && gresp[1] == 0x00);
+    uint8_t creq[] = {0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, (uint8_t)(echo_port >> 8), (uint8_t)(echo_port & 0xFF)};
+    assert(net_write_all(sc, creq, sizeof(creq)) == 0);
+    uint8_t crep[10];
+    assert(recv(sc, crep, 10, MSG_WAITALL) == 10 && crep[1] == 0x00);
+    assert(net_write_all(sc, hello, hlen) == 0);
+    uint8_t sh[9];
+    assert(recv(sc, sh, sizeof(sh), MSG_WAITALL) == 9 && sh[0] == 0x16 && sh[5] == 0x02);
+    close(sc);
+    assert(ea.received_len == hlen && memcmp(ea.received, hello, hlen) == 0);
+
+    /* 2. HTTP CONNECT + SNI split on the exact same port */
+    int hc = socket(AF_INET, SOCK_STREAM, 0);
+    assert(connect(hc, (struct sockaddr *)&pa, sizeof(pa)) == 0);
+    char hreq[128];
+    int hrl = snprintf(hreq, sizeof(hreq), "CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", echo_port, echo_port);
+    assert(net_write_all(hc, (const uint8_t *)hreq, (size_t)hrl) == 0);
+    char hresp[64];
+    ssize_t rn = recv(hc, hresp, sizeof(hresp) - 1, 0);
+    assert(rn > 0);
+    hresp[rn] = '\0';
+    assert(strncmp(hresp, "HTTP/1.1 200", 12) == 0);
+    assert(net_write_all(hc, hello, hlen) == 0);
+    assert(recv(hc, sh, sizeof(sh), MSG_WAITALL) == 9 && sh[0] == 0x16 && sh[5] == 0x02);
+    close(hc);
+
+    g_test_stop = 1;
+    pthread_join(pth, NULL);
+    pthread_join(eth, NULL);
+    close(echo_lfd);
+    printf("PASS: test_mixed_proxy_and_sni_split_e2e\n");
+}
+
+int main(void) {
+    test_decoy_exact_length_and_sni_parse();
+    test_prefix_ttl_and_split_learning();
+    test_host_port_parser();
+    test_mixed_proxy_and_sni_split_e2e();
+    printf("ALL ALFREDMIRAGE TESTS PASSED!\n");
+    return 0;
+}

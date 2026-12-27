@@ -1,0 +1,101 @@
+name: Build AlfredMirage (Linux & Android Multi-ABI)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    name: Test on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+
+  build-linux:
+    name: Build Linux (x86_64 static musl & aarch64)
+    runs-on: ubuntu-latest
+    needs: test-linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross-compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+      - name: Build Linux binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist-linux
+          SRCS="src/tls_craft.c src/mirage.c src/dns_cache.c src/proxy.c src/main.c"
+          musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread $SRCS -o dist-linux/alfredmirage-linux-x86_64
+          strip --strip-unneeded dist-linux/alfredmirage-linux-x86_64 || true
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 -fPIE -pie -pthread $SRCS -o dist-linux/alfredmirage-linux-aarch64
+          aarch64-linux-gnu-strip --strip-unneeded dist-linux/alfredmirage-linux-aarch64 || true
+          ls -lh dist-linux/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alfredmirage-linux
+          path: dist-linux/*
+          retention-days: 30
+
+  build-android:
+    name: Build Android (arm64-v8a, armeabi-v7a, x86_64)
+    runs-on: ubuntu-latest
+    needs: test-linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+      - name: Build Android binaries
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SRCS="src/tls_craft.c src/mirage.c src/dns_cache.c src/proxy.c src/main.c"
+          FLAGS="-O2 -Wall -Wextra -Werror -std=c11 -pthread -fPIE -pie"
+          mkdir -p dist-android
+          "$TC/aarch64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredmirage-arm64-v8a.so
+          "$TC/armv7a-linux-androideabi24-clang" $FLAGS $SRCS -o dist-android/libalfredmirage-armeabi-v7a.so
+          "$TC/x86_64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredmirage-x86_64.so
+          "$TC/llvm-strip" --strip-unneeded dist-android/*.so
+          cp dist-android/libalfredmirage-arm64-v8a.so dist-android/libalfredmirage.so
+          ls -lh dist-android/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alfredmirage-android
+          path: dist-android/*
+          retention-days: 30
+
+  release:
+    name: Publish Multi-Platform Release
+    runs-on: ubuntu-latest
+    needs: [build-linux, build-android]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum * | sort -k2 > SHA256SUMS.txt
+          ls -lh
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep '#define ALFREDMIRAGE_VERSION' src/main.c | cut -d'"' -f2)
+          TAG="alfredmirage-b${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" dist/* \
+            --title "AlfredMirage v${VER} - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "AlfredMirage v${VER}: ultra-lightweight unprivileged zero-copy TLS SNI evasion proxy (Linux x86_64 static musl / aarch64 + Android arm64-v8a / armeabi-v7a / x86_64)."
