@@ -48,7 +48,7 @@ static int dns_lookup_cache(const char *host, struct sockaddr_storage *out, sock
 }
 
 static void dns_store_cache(const char *host, const struct sockaddr *addr, socklen_t addrlen) {
-    if (!host || !addr || strlen(host) >= 256 || addrlen > sizeof(struct sockaddr_storage)) return;
+    if (!host || !addr || strlen(host) >= 256 || addrlen <= 0 || (size_t)addrlen > sizeof(struct sockaddr_storage)) return;
     time_t now = time(NULL);
     pthread_mutex_lock(&g_dns_mu);
     int slot = 0;
