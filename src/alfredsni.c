@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "mirage.h"
+#include "alfredsni.h"
 
 #include <arpa/inet.h>
 #include <errno.h>

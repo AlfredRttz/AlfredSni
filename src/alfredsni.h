@@ -1,5 +1,5 @@
-#ifndef ALFRED_MIRAGE_ENGINE_H
-#define ALFRED_MIRAGE_ENGINE_H
+#ifndef ALFRED_SNI_ENGINE_H
+#define ALFRED_SNI_ENGINE_H
 
 #include "tls_craft.h"
 #include <stddef.h>

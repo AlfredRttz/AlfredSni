@@ -2,8 +2,8 @@ CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Werror -std=c11 -pthread
 LDFLAGS ?= -pthread
 
-SRCS := src/tls_craft.c src/mirage.c src/dns_cache.c src/proxy.c
-BIN := alfredmirage
+SRCS := src/tls_craft.c src/alfredsni.c src/dns_cache.c src/proxy.c
+BIN := alfredsni
 TEST_BIN := test_suite
 
 .PHONY: all test clean install

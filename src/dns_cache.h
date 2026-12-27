@@ -1,5 +1,5 @@
-#ifndef ALFRED_MIRAGE_DNS_CACHE_H
-#define ALFRED_MIRAGE_DNS_CACHE_H
+#ifndef ALFRED_SNI_DNS_CACHE_H
+#define ALFRED_SNI_DNS_CACHE_H
 
 #include <netdb.h>
 #include <sys/socket.h>

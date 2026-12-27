@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "../src/dns_cache.h"
-#include "../src/mirage.h"
+#include "../src/alfredsni.h"
 #include "../src/proxy.h"
 #include "../src/tls_craft.h"
 
@@ -252,6 +252,6 @@ int main(void) {
     test_prefix_ttl_and_split_learning();
     test_host_port_parser();
     test_mixed_proxy_and_sni_split_e2e();
-    printf("ALL ALFREDMIRAGE TESTS PASSED!\n");
+    printf("ALL ALFREDSNI TESTS PASSED!\n");
     return 0;
 }

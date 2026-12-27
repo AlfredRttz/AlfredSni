@@ -1,5 +1,5 @@
-#ifndef ALFRED_MIRAGE_TLS_CRAFT_H
-#define ALFRED_MIRAGE_TLS_CRAFT_H
+#ifndef ALFRED_SNI_TLS_CRAFT_H
+#define ALFRED_SNI_TLS_CRAFT_H
 
 #include <stddef.h>
 #include <stdint.h>

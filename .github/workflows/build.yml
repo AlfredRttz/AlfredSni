@@ -1,4 +1,4 @@
-name: Build AlfredMirage (Linux & Android Multi-ABI)
+name: Build AlfredSni (Linux & Android Multi-ABI)
 
 on:
   workflow_dispatch:
@@ -31,15 +31,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist-linux
-          SRCS="src/tls_craft.c src/mirage.c src/dns_cache.c src/proxy.c src/main.c"
-          musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread $SRCS -o dist-linux/alfredmirage-linux-x86_64
-          strip --strip-unneeded dist-linux/alfredmirage-linux-x86_64 || true
-          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 -fPIE -pie -pthread $SRCS -o dist-linux/alfredmirage-linux-aarch64
-          aarch64-linux-gnu-strip --strip-unneeded dist-linux/alfredmirage-linux-aarch64 || true
+          SRCS="src/tls_craft.c src/alfredsni.c src/dns_cache.c src/proxy.c src/main.c"
+          musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread $SRCS -o dist-linux/alfredsni-linux-x86_64
+          strip --strip-unneeded dist-linux/alfredsni-linux-x86_64 || true
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 -fPIE -pie -pthread $SRCS -o dist-linux/alfredsni-linux-aarch64
+          aarch64-linux-gnu-strip --strip-unneeded dist-linux/alfredsni-linux-aarch64 || true
           ls -lh dist-linux/
       - uses: actions/upload-artifact@v4
         with:
-          name: alfredmirage-linux
+          name: alfredsni-linux
           path: dist-linux/*
           retention-days: 30
 
@@ -60,18 +60,18 @@ jobs:
         run: |
           set -euo pipefail
           TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          SRCS="src/tls_craft.c src/mirage.c src/dns_cache.c src/proxy.c src/main.c"
+          SRCS="src/tls_craft.c src/alfredsni.c src/dns_cache.c src/proxy.c src/main.c"
           FLAGS="-O2 -Wall -Wextra -Werror -std=c11 -pthread -fPIE -pie"
           mkdir -p dist-android
-          "$TC/aarch64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredmirage-arm64-v8a.so
-          "$TC/armv7a-linux-androideabi24-clang" $FLAGS $SRCS -o dist-android/libalfredmirage-armeabi-v7a.so
-          "$TC/x86_64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredmirage-x86_64.so
+          "$TC/aarch64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredsni-arm64-v8a.so
+          "$TC/armv7a-linux-androideabi24-clang" $FLAGS $SRCS -o dist-android/libalfredsni-armeabi-v7a.so
+          "$TC/x86_64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredsni-x86_64.so
           "$TC/llvm-strip" --strip-unneeded dist-android/*.so
-          cp dist-android/libalfredmirage-arm64-v8a.so dist-android/libalfredmirage.so
+          cp dist-android/libalfredsni-arm64-v8a.so dist-android/libalfredsni.so
           ls -lh dist-android/
       - uses: actions/upload-artifact@v4
         with:
-          name: alfredmirage-android
+          name: alfredsni-android
           path: dist-android/*
           retention-days: 30
 
@@ -94,8 +94,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VER=$(grep '#define ALFREDMIRAGE_VERSION' src/main.c | cut -d'"' -f2)
-          TAG="alfredmirage-b${GITHUB_RUN_NUMBER}"
+          VER=$(grep '#define ALFREDSNI_VERSION' src/main.c | cut -d'"' -f2)
+          TAG="alfredsni-b${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" dist/* \
-            --title "AlfredMirage v${VER} - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "AlfredMirage v${VER}: ultra-lightweight unprivileged zero-copy TLS SNI evasion proxy (Linux x86_64 static musl / aarch64 + Android arm64-v8a / armeabi-v7a / x86_64)."
+            --title "AlfredSni v${VER} - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "AlfredSni v${VER}: ultra-lightweight unprivileged zero-copy TLS SNI evasion proxy (Linux x86_64 static musl / aarch64 + Android arm64-v8a / armeabi-v7a / x86_64)."

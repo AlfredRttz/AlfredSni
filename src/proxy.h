@@ -1,7 +1,7 @@
-#ifndef ALFRED_MIRAGE_PROXY_H
-#define ALFRED_MIRAGE_PROXY_H
+#ifndef ALFRED_SNI_PROXY_H
+#define ALFRED_SNI_PROXY_H
 
-#include "mirage.h"
+#include "alfredsni.h"
 #include <signal.h>
 
 typedef struct {
