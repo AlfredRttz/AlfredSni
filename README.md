@@ -8,7 +8,7 @@ Ultra-lightweight (~30–45 KB stripped C11), unprivileged **zero-copy TLS SNI e
 - **Mixed SOCKS5 + HTTP Proxy on One Port (`--bind`):** speaks RFC 1928 SOCKS5 (`CONNECT` IPv4/IPv6/domain) **and** HTTP `CONNECT` / plain HTTP forward proxy automatically.
 - **Full IPv4 + IPv6 Support:** handles `IP_TTL`, `IPV6_UNICAST_HOPS`, and dual-stack IPv4-mapped IPv6 sockets.
 - **TTL DNS Cache + Lean Worker Model:** 256-entry 60 s DNS cache, bounded `--max-conns` (`256`), lean `256 KB` worker stacks, clean TCP half-close (`shutdown(SHUT_WR)`), and Android/Throne parent-death watchdog (`--parent-pid` / `ALFRED_PARENT_PID`).
-- **Independent original C11 implementation:** zero external dependencies, MIT licensed.
+- **Independent original C11 implementation:** zero external dependencies, GPL-3.0 licensed.
 
 ## Build & Test
 ```bash
@@ -31,4 +31,4 @@ make
 > **Note:** Zero-copy `sendfile()` + `mmap()` page-swap specifically targets Linux and Android kernels. Some networks perform full TCP stream reassembly or inspect retransmissions; `--mode auto` handles those automatically via SNI-midpoint splitting.
 
 ## License
-MIT
+GPL-3.0
