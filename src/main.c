@@ -8,7 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ALFREDSNI_VERSION "1.0.0"
+#define ZERO_SNI_VERSION "0.1.0"
 
 static volatile sig_atomic_t g_stop = 0;
 static pid_t g_initial_ppid = 0;
@@ -23,7 +23,7 @@ static void *parent_watchdog(void *arg) {
     while (!g_stop) {
         usleep(500000);
         if (g_initial_ppid > 1 && getppid() != g_initial_ppid) {
-            fprintf(stderr, "[alfredsni] parent process exited; shutting down cleanly\n");
+            fprintf(stderr, "[zero-sni] parent process exited; shutting down cleanly\n");
             g_stop = 1;
             break;
         }
@@ -33,7 +33,7 @@ static void *parent_watchdog(void *arg) {
 
 static void print_help(const char *prog) {
     printf(
-        "AlfredSni v%s — Unprivileged Zero-Copy TLS SNI Evasion Proxy (SOCKS5 + HTTP)\n\n"
+        "Zero-Sni v%s — Unprivileged Zero-Copy TLS SNI Evasion Proxy (SOCKS5 + HTTP)\n\n"
         "Usage: %s [options]\n\n"
         "Options:\n"
         "  --bind <IP:PORT>       Mixed SOCKS5+HTTP bind address (default 127.0.0.1:10820)\n"
@@ -49,7 +49,7 @@ static void print_help(const char *prog) {
         "  --parent-pid <PID>     Exit automatically when parent PID terminates\n"
         "  --version              Print version and exit\n"
         "  --help                 Print this help and exit\n",
-        ALFREDSNI_VERSION, prog);
+        ZERO_SNI_VERSION, prog);
 }
 
 int main(int argc, char **argv) {
@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-V") == 0) {
-            printf("alfredsni %s\n", ALFREDSNI_VERSION);
+            printf("zero-sni %s\n", ZERO_SNI_VERSION);
             return 0;
         }
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {

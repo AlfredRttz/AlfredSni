@@ -252,6 +252,6 @@ int main(void) {
     test_prefix_ttl_and_split_learning();
     test_host_port_parser();
     test_mixed_proxy_and_sni_split_e2e();
-    printf("ALL ALFREDSNI TESTS PASSED!\n");
+    printf("ALL ZERO-SNI TESTS PASSED!\n");
     return 0;
 }

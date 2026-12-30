@@ -24,13 +24,13 @@ make
 ## Usage
 ```bash
 # Auto mode (zero-copy low-TTL mirage + automatic SNI-split fallback)
-./alfredsni --bind 127.0.0.1:10820 --mode auto --ttl 6
+./zero-sni --bind 127.0.0.1:10820 --mode auto --ttl 6
 
 # Force SNI-midpoint TCP splitting (zero kernel race dependency)
-./alfredsni --bind 127.0.0.1:10820 --mode split --split-delay 4
+./zero-sni --bind 127.0.0.1:10820 --mode split --split-delay 4
 
 # Fixed decoy SNI on IPv6 loopback
-./alfredsni --bind [::1]:10820 --sni www.cloudflare.com --ttl 5 --work-dir ~/.alfredsni
+./zero-sni --bind [::1]:10820 --sni www.cloudflare.com --ttl 5 --work-dir ~/.zero-sni
 ```
 
 > **Note:** Zero-copy `sendfile()` + `mmap()` page-swap specifically targets Linux and Android kernels. Some networks perform full TCP stream reassembly or inspect retransmissions; `--mode auto` handles those automatically via SNI-midpoint splitting.

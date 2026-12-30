@@ -522,7 +522,7 @@ int proxy_serve(const proxy_config_t *cfg, volatile sig_atomic_t *stop_flag) {
     }
 
     fprintf(stderr,
-            "[alfredsni] listening on %s:%d (mode=%s, ttl=%d, auto_ttl=%s, sni=%s, max_conns=%d)\n",
+            "[zero-sni] listening on %s:%d (mode=%s, ttl=%d, auto_ttl=%s, sni=%s, max_conns=%d)\n",
             cfg->bind_addr, cfg->port,
             mirage_mode_name(cfg->mirage.mode),
             cfg->mirage.ttl,
@@ -586,7 +586,7 @@ int proxy_serve(const proxy_config_t *cfg, volatile sig_atomic_t *stop_flag) {
     mirage_stats_t st;
     mirage_get_stats(&st);
     fprintf(stderr,
-            "[alfredsni] stopped (tls=%llu, mirage_ok=%llu, ttl_too_high=%llu, fallback=%llu, split=%llu)\n",
+            "[zero-sni] stopped (tls=%llu, mirage_ok=%llu, ttl_too_high=%llu, fallback=%llu, split=%llu)\n",
             (unsigned long long)st.total_tls,
             (unsigned long long)st.mirage_ok,
             (unsigned long long)st.mirage_ttl_too_high,

@@ -1,4 +1,4 @@
-name: Build AlfredSni (Linux & Android Multi-ABI)
+name: Build Zero-Sni (Linux & Android Multi-ABI)
 
 on:
   workflow_dispatch:
@@ -32,14 +32,14 @@ jobs:
           set -euo pipefail
           mkdir -p dist-linux
           SRCS="src/tls_craft.c src/alfredsni.c src/dns_cache.c src/proxy.c src/main.c"
-          musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread $SRCS -o dist-linux/alfredsni-linux-x86_64
-          strip --strip-unneeded dist-linux/alfredsni-linux-x86_64 || true
-          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 -fPIE -pie -pthread $SRCS -o dist-linux/alfredsni-linux-aarch64
-          aarch64-linux-gnu-strip --strip-unneeded dist-linux/alfredsni-linux-aarch64 || true
+          musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread $SRCS -o dist-linux/zero-sni-linux-x86_64
+          strip --strip-unneeded dist-linux/zero-sni-linux-x86_64 || true
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 -fPIE -pie -pthread $SRCS -o dist-linux/zero-sni-linux-aarch64
+          aarch64-linux-gnu-strip --strip-unneeded dist-linux/zero-sni-linux-aarch64 || true
           ls -lh dist-linux/
       - uses: actions/upload-artifact@v4
         with:
-          name: alfredsni-linux
+          name: zero-sni-linux
           path: dist-linux/*
           retention-days: 30
 
@@ -63,15 +63,15 @@ jobs:
           SRCS="src/tls_craft.c src/alfredsni.c src/dns_cache.c src/proxy.c src/main.c"
           FLAGS="-O2 -Wall -Wextra -Werror -std=c11 -pthread -fPIE -pie"
           mkdir -p dist-android
-          "$TC/aarch64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredsni-arm64-v8a.so
-          "$TC/armv7a-linux-androideabi24-clang" $FLAGS $SRCS -o dist-android/libalfredsni-armeabi-v7a.so
-          "$TC/x86_64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libalfredsni-x86_64.so
+          "$TC/aarch64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libzero-sni-arm64-v8a.so
+          "$TC/armv7a-linux-androideabi24-clang" $FLAGS $SRCS -o dist-android/libzero-sni-armeabi-v7a.so
+          "$TC/x86_64-linux-android24-clang" $FLAGS $SRCS -o dist-android/libzero-sni-x86_64.so
           "$TC/llvm-strip" --strip-unneeded dist-android/*.so
-          cp dist-android/libalfredsni-arm64-v8a.so dist-android/libalfredsni.so
+          cp dist-android/libzero-sni-arm64-v8a.so dist-android/libzero-sni.so
           ls -lh dist-android/
       - uses: actions/upload-artifact@v4
         with:
-          name: alfredsni-android
+          name: zero-sni-android
           path: dist-android/*
           retention-days: 30
 
@@ -94,8 +94,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VER=$(grep '#define ALFREDSNI_VERSION' src/main.c | cut -d'"' -f2)
-          TAG="alfredsni-b${GITHUB_RUN_NUMBER}"
+          VER=$(grep '#define ZERO_SNI_VERSION' src/main.c | cut -d'"' -f2)
+          if gh release view "v${VER}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            TAG="v${VER}-b${GITHUB_RUN_NUMBER}"
+            TITLE="Zero-Sni v${VER} (Build #${GITHUB_RUN_NUMBER})"
+          else
+            TAG="v${VER}"
+            TITLE="Zero-Sni v${VER}"
+          fi
           gh release create "$TAG" dist/* \
-            --title "AlfredSni v${VER} - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "AlfredSni v${VER}: ultra-lightweight unprivileged zero-copy TLS SNI evasion proxy (Linux x86_64 static musl / aarch64 + Android arm64-v8a / armeabi-v7a / x86_64)."
+            --title "$TITLE" \
+            --notes "Zero-Sni v${VER}: ultra-lightweight unprivileged zero-copy TLS SNI evasion proxy (Linux x86_64 static musl / aarch64 + Android arm64-v8a / armeabi-v7a / x86_64)."
