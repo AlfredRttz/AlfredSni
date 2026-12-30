@@ -5,7 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <linux/tcp.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -31,6 +31,77 @@
 #ifndef TCP_MD5SIG
 #define TCP_MD5SIG 14
 #endif
+#ifndef TCP_MD5SIG_MAXKEYLEN
+#define TCP_MD5SIG_MAXKEYLEN 80
+#endif
+
+/* Frozen Linux UAPI tcp_info layout (works on glibc, static musl without linux/tcp.h, and Android NDK). */
+typedef struct {
+    uint8_t  tcpi_state;
+    uint8_t  tcpi_ca_state;
+    uint8_t  tcpi_retransmits;
+    uint8_t  tcpi_probes;
+    uint8_t  tcpi_backoff;
+    uint8_t  tcpi_options;
+    uint8_t  tcpi_scales;
+    uint8_t  tcpi_flags;
+
+    uint32_t tcpi_rto;
+    uint32_t tcpi_ato;
+    uint32_t tcpi_snd_mss;
+    uint32_t tcpi_rcv_mss;
+
+    uint32_t tcpi_unacked;
+    uint32_t tcpi_sacked;
+    uint32_t tcpi_lost;
+    uint32_t tcpi_retrans;
+    uint32_t tcpi_fackets;
+
+    uint32_t tcpi_last_data_sent;
+    uint32_t tcpi_last_ack_sent;
+    uint32_t tcpi_last_data_recv;
+    uint32_t tcpi_last_ack_recv;
+
+    uint32_t tcpi_pmtu;
+    uint32_t tcpi_rcv_ssthresh;
+    uint32_t tcpi_rtt;
+    uint32_t tcpi_rttvar;
+    uint32_t tcpi_snd_ssthresh;
+    uint32_t tcpi_snd_cwnd;
+    uint32_t tcpi_advmss;
+    uint32_t tcpi_reordering;
+
+    uint32_t tcpi_rcv_rtt;
+    uint32_t tcpi_rcv_space;
+
+    uint32_t tcpi_total_retrans;
+
+    uint64_t tcpi_pacing_rate;
+    uint64_t tcpi_max_pacing_rate;
+    uint64_t tcpi_bytes_acked;
+    uint64_t tcpi_bytes_received;
+    uint32_t tcpi_segs_out;
+    uint32_t tcpi_segs_in;
+
+    uint32_t tcpi_notsent_bytes;
+    uint32_t tcpi_min_rtt;
+} zs_tcp_info_t;
+
+typedef struct {
+    struct sockaddr_storage tcpm_addr;
+    uint8_t tcpm_flags;
+    uint8_t tcpm_prefixlen;
+    uint16_t tcpm_keylen;
+    int tcpm_ifindex;
+    uint8_t tcpm_key[TCP_MD5SIG_MAXKEYLEN];
+} zs_tcp_md5sig_t;
+
+_Static_assert(offsetof(zs_tcp_info_t, tcpi_rtt) == 68, "tcpi_rtt offset");
+_Static_assert(offsetof(zs_tcp_info_t, tcpi_total_retrans) == 100, "tcpi_total_retrans offset");
+_Static_assert(offsetof(zs_tcp_info_t, tcpi_pacing_rate) == 104, "tcpi_pacing_rate offset");
+_Static_assert(offsetof(zs_tcp_info_t, tcpi_bytes_acked) == 120, "tcpi_bytes_acked offset");
+_Static_assert(offsetof(zs_tcp_info_t, tcpi_notsent_bytes) == 144, "tcpi_notsent_bytes offset");
+_Static_assert(sizeof(zs_tcp_md5sig_t) == 216, "zs_tcp_md5sig_t size");
 
 #define PREFIX_CACHE_CAP 64
 #define HOP_CACHE_SECS 900
@@ -386,7 +457,7 @@ static int is_native_ipv6(const struct sockaddr *peer) {
 
 static int set_tcp_md5(int fd, const struct sockaddr *peer, const char *key) {
 #if defined(TCP_MD5SIG)
-    struct tcp_md5sig sig;
+    zs_tcp_md5sig_t sig;
     memset(&sig, 0, sizeof(sig));
     if (key) {
         size_t kl = strlen(key);
@@ -600,7 +671,8 @@ int mirage_measure_hop(int sock_fd, const struct sockaddr *peer) {
 
     int is_v6 = is_native_ipv6(peer);
     int wait_ms = HOP_PROBE_TIMEOUT_MS;
-    struct tcp_info ti;
+    zs_tcp_info_t ti;
+    memset(&ti, 0, sizeof(ti));
     socklen_t til = sizeof(ti);
     if (getsockopt(sock_fd, IPPROTO_TCP, TCP_INFO, &ti, &til) == 0 && ti.tcpi_rtt > 0) {
         int dyn = (int)((ti.tcpi_rtt * 2) / 1000) + 150;
@@ -871,13 +943,13 @@ static int decoy_buf_send(int sock_fd, decoy_buf_t *b) {
 static int wait_queue_empty(int sock_fd, int limit_ms) {
     long deadline = now_ms() + limit_ms;
     for (;;) {
-        struct tcp_info ti;
+        zs_tcp_info_t ti;
         memset(&ti, 0, sizeof(ti));
         socklen_t til = sizeof(ti);
         if (getsockopt(sock_fd, IPPROTO_TCP, TCP_INFO, &ti, &til) != 0) {
             return 1;
         }
-        if ((size_t)til < offsetof(struct tcp_info, tcpi_notsent_bytes) + sizeof(ti.tcpi_notsent_bytes)) {
+        if ((size_t)til < offsetof(zs_tcp_info_t, tcpi_notsent_bytes) + sizeof(ti.tcpi_notsent_bytes)) {
             return 1;
         }
         if (ti.tcpi_notsent_bytes == 0) {
@@ -948,11 +1020,11 @@ int mirage_send_decoy_swap(
     /* Ensure prior bytes have left the socket before applying decoy drop options. */
     (void)wait_queue_empty(sock_fd, 100);
 
-    struct tcp_info before;
+    zs_tcp_info_t before;
     memset(&before, 0, sizeof(before));
     socklen_t til = sizeof(before);
     int has_before = (getsockopt(sock_fd, IPPROTO_TCP, TCP_INFO, &before, &til) == 0);
-    int has_bytes_acked = (has_before && (size_t)til >= offsetof(struct tcp_info, tcpi_bytes_acked) + sizeof(before.tcpi_bytes_acked));
+    int has_bytes_acked = (has_before && (size_t)til >= offsetof(zs_tcp_info_t, tcpi_bytes_acked) + sizeof(before.tcpi_bytes_acked));
     if (res && has_before) {
         res->retrans_before = before.tcpi_total_retrans;
         if (has_bytes_acked) res->bytes_acked_before = before.tcpi_bytes_acked;
@@ -986,11 +1058,11 @@ int mirage_send_decoy_swap(
             while (waited < settle_ms) {
                 sleep_us(1000);
                 waited += 1;
-                struct tcp_info ti;
+                zs_tcp_info_t ti;
                 memset(&ti, 0, sizeof(ti));
                 til = sizeof(ti);
                 if (has_before && getsockopt(sock_fd, IPPROTO_TCP, TCP_INFO, &ti, &til) == 0) {
-                    if (has_bytes_acked && (size_t)til >= offsetof(struct tcp_info, tcpi_bytes_acked) + sizeof(ti.tcpi_bytes_acked)) {
+                    if (has_bytes_acked && (size_t)til >= offsetof(zs_tcp_info_t, tcpi_bytes_acked) + sizeof(ti.tcpi_bytes_acked)) {
                         if (ti.tcpi_bytes_acked >= before.tcpi_bytes_acked + len) {
                             acked_early = 1;
                             break;
@@ -1023,11 +1095,11 @@ int mirage_send_decoy_swap(
 
 int mirage_check_decoy_dropped(int sock_fd, const mirage_send_result_t *res, size_t payload_len) {
     if (!res || !res->used_mirage) return 1;
-    struct tcp_info ti;
+    zs_tcp_info_t ti;
     memset(&ti, 0, sizeof(ti));
     socklen_t til = sizeof(ti);
     if (getsockopt(sock_fd, IPPROTO_TCP, TCP_INFO, &ti, &til) != 0) return -1;
-    if ((size_t)til < offsetof(struct tcp_info, tcpi_bytes_acked) + sizeof(ti.tcpi_bytes_acked)) return -1;
+    if ((size_t)til < offsetof(zs_tcp_info_t, tcpi_bytes_acked) + sizeof(ti.tcpi_bytes_acked)) return -1;
     if (ti.tcpi_bytes_acked < res->bytes_acked_before + payload_len) return -1;
     return (ti.tcpi_total_retrans > res->retrans_before) ? 1 : 0;
 }
