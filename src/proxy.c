@@ -176,41 +176,143 @@ static int send_initial_and_verify(
 
     if (mode == MIRAGE_MODE_SPLIT) {
         if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
-        mirage_prefix_record_success((struct sockaddr *)peer, 0, cfg->mirage.ttl);
+        mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
         return 0;
     }
 
     if (mode == MIRAGE_MODE_MIRAGE) {
-        mirage_send_result_t mr;
-        if (mirage_send_decoy_swap(ufd, (struct sockaddr *)peer, first, first_len, &cfg->mirage, &mr) < 0) {
-            return net_write_all(ufd, first, first_len) == 0 ? 0 : -1;
+        const char *incompat = NULL;
+        if (mirage_socket_incompatible(ufd, &incompat)) {
+            fprintf(stderr, "[zero-sni] socket incompatible (%s)\n", incompat);
+            if (cfg->mirage.strict) return -1;
+            if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
+            mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
+            return 0;
         }
+        int drop_kind = DROP_TTL;
+        int low_ttl = cfg->mirage.ttl;
+        if (!mirage_pick_drop(ufd, (struct sockaddr *)peer, &cfg->mirage, &drop_kind, &low_ttl)) {
+            fprintf(stderr, "[zero-sni] no usable decoy drop method\n");
+            if (cfg->mirage.strict) return -1;
+            if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
+            mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
+            return 0;
+        }
+        mirage_send_result_t mr;
+        int mrc = mirage_send_decoy_swap(ufd, (struct sockaddr *)peer, first, first_len, drop_kind, low_ttl, &cfg->mirage, &mr);
+        if (mrc == 0) {
+            mirage_prefix_record_success((struct sockaddr *)peer, 1, drop_kind, mr.ttl_used);
+            return 0;
+        }
+        if (mrc == 1 && mr.ttl_too_high) {
+            mirage_prefix_record_reached((struct sockaddr *)peer, drop_kind, mr.ttl_used);
+        } else {
+            mirage_prefix_record_mirage_fail((struct sockaddr *)peer, drop_kind, mr.ttl_used);
+        }
+        if (cfg->mirage.strict) return -1;
+        if (mr.queued) {
+            close(ufd);
+            socklen_t new_plen = 0;
+            struct sockaddr_storage new_peer;
+            int ufd2 = mirage_connect_host(host, port, cfg->connect_timeout_ms, &new_peer, &new_plen);
+            if (ufd2 < 0) {
+                *ufd_io = -1;
+                return -1;
+            }
+            *ufd_io = ufd2;
+            *peer = new_peer;
+            ufd = ufd2;
+        }
+        if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
+        mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
         return 0;
     }
 
-    /* MIRAGE_MODE_AUTO: respect cached prefix preference, otherwise try zero-copy mirage
-     * and transparently retry with SNI-midpoint split if the server fails to answer ServerHello. */
+    /* MIRAGE_MODE_AUTO: active hop-probed mirage (TTL -> lower-TTL retry -> IP_OPTIONS -> MD5),
+     * falling back cleanly to SNI-midpoint split only when drop methods fail. */
     if (mirage_prefix_prefers_split((struct sockaddr *)peer)) {
         if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
-        mirage_prefix_record_success((struct sockaddr *)peer, 0, cfg->mirage.ttl);
+        mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
+        return 0;
+    }
+
+    const char *incompat = NULL;
+    if (mirage_socket_incompatible(ufd, &incompat)) {
+        fprintf(stderr, "[zero-sni] falling back to SNI-split (%s)\n", incompat);
+        if (cfg->mirage.strict) return -1;
+        if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
+        mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
+        return 0;
+    }
+
+    int drop_kind = DROP_TTL;
+    int low_ttl = cfg->mirage.ttl;
+    if (!mirage_pick_drop(ufd, (struct sockaddr *)peer, &cfg->mirage, &drop_kind, &low_ttl)) {
+        mirage_prefix_record_split_backoff((struct sockaddr *)peer);
+        fprintf(stderr, "[zero-sni] no usable decoy drop method; using SNI-split\n");
+        if (cfg->mirage.strict) return -1;
+        if (mirage_send_sni_split(ufd, first, first_len, &info, &cfg->mirage) != 0) return -1;
+        mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
         return 0;
     }
 
     mirage_send_result_t mr;
-    int mrc = mirage_send_decoy_swap(ufd, (struct sockaddr *)peer, first, first_len, &cfg->mirage, &mr);
+    int mrc = mirage_send_decoy_swap(ufd, (struct sockaddr *)peer, first, first_len, drop_kind, low_ttl, &cfg->mirage, &mr);
+    if (mrc == 1 && drop_kind == DROP_TTL && low_ttl > 2) {
+        if (mr.ttl_too_high) {
+            mirage_prefix_record_reached((struct sockaddr *)peer, drop_kind, mr.ttl_used);
+        } else {
+            mirage_prefix_record_mirage_fail((struct sockaddr *)peer, drop_kind, mr.ttl_used);
+        }
+        int retry_ttl = (low_ttl >= 4) ? (low_ttl - 2) : 2;
+        close(ufd);
+        socklen_t new_plen = 0;
+        struct sockaddr_storage new_peer;
+        int ufd_retry = mirage_connect_host(host, port, cfg->connect_timeout_ms, &new_peer, &new_plen);
+        if (ufd_retry < 0) {
+            *ufd_io = -1;
+            return -1;
+        }
+        *ufd_io = ufd_retry;
+        *peer = new_peer;
+        ufd = ufd_retry;
+        fprintf(stderr, "[zero-sni] retrying decoy with lower ttl=%d\n", retry_ttl);
+        drop_kind = DROP_TTL;
+        low_ttl = retry_ttl;
+        mrc = mirage_send_decoy_swap(ufd, (struct sockaddr *)peer, first, first_len, drop_kind, low_ttl, &cfg->mirage, &mr);
+    }
+
     if (mrc == 0) {
         uint8_t probe_buf[4096];
         int pn = recv_with_timeout(ufd, probe_buf, sizeof(probe_buf), MIRAGE_PROBE_TIMEOUT_MS);
         if (pn > 0 && probe_buf[0] != 0x15) {
-            mirage_prefix_record_success((struct sockaddr *)peer, 1, mr.ttl_used);
+            uint8_t rsid[32];
+            size_t rsid_len = 0;
+            int echoed = (mr.decoy_sid_len > 0 &&
+                          tls_extract_session_id(probe_buf, (size_t)pn, rsid, &rsid_len) &&
+                          rsid_len == mr.decoy_sid_len &&
+                          memcmp(rsid, mr.decoy_sid, rsid_len) == 0);
+            int dropped_state = mirage_check_decoy_dropped(ufd, &mr, first_len);
+            if (echoed || dropped_state == 0) {
+                fprintf(stderr, "[zero-sni] decoy (%s ttl=%d) reached server (%s)\n",
+                        mirage_drop_name(drop_kind), mr.ttl_used,
+                        echoed ? "ServerHello echoed decoy SessionID" : "acked without retransmission");
+                mirage_prefix_record_reached((struct sockaddr *)peer, drop_kind, mr.ttl_used);
+            } else {
+                mirage_prefix_record_success((struct sockaddr *)peer, 1, drop_kind, mr.ttl_used);
+            }
             return net_write_all(cfd, probe_buf, (size_t)pn) == 0 ? 0 : -1;
         }
-        mirage_prefix_record_mirage_fail((struct sockaddr *)peer, 0, mr.ttl_used);
-    } else if (mrc == 1) {
-        mirage_prefix_record_mirage_fail((struct sockaddr *)peer, 1, mr.ttl_used);
+        fprintf(stderr, "[zero-sni] no ServerHello after decoy (%s ttl=%d backend=%s); falling back to SNI-split\n",
+                mirage_drop_name(drop_kind), mr.ttl_used, mr.backend);
+        mirage_prefix_record_mirage_fail((struct sockaddr *)peer, drop_kind, mr.ttl_used);
+    } else if (mrc == 1 && mr.ttl_too_high) {
+        mirage_prefix_record_reached((struct sockaddr *)peer, drop_kind, mr.ttl_used);
     } else {
-        mirage_prefix_record_mirage_fail((struct sockaddr *)peer, 0, cfg->mirage.ttl);
+        mirage_prefix_record_mirage_fail((struct sockaddr *)peer, drop_kind, mr.ttl_used);
     }
+
+    if (cfg->mirage.strict) return -1;
 
     /* Seamless 1-shot retry on a fresh TCP socket using SNI-midpoint segmentation. */
     close(ufd);
@@ -224,7 +326,7 @@ static int send_initial_and_verify(
     *ufd_io = ufd2;
     *peer = new_peer;
     if (mirage_send_sni_split(ufd2, first, first_len, &info, &cfg->mirage) != 0) return -1;
-    mirage_prefix_record_success((struct sockaddr *)peer, 0, cfg->mirage.ttl);
+    mirage_prefix_record_success((struct sockaddr *)peer, 0, -1, cfg->mirage.ttl);
     return 0;
 }
 

@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,8 +35,25 @@ static void test_decoy_exact_length_and_sni_parse(void) {
         assert(5 + rec_len == len);
         size_t hs_len = ((size_t)buf[6] << 16) | ((size_t)buf[7] << 8) | buf[8];
         assert(4 + hs_len == rec_len);
+        /* Full-browser decoys (>= 300B) must carry TLS 1.3 key_share (0x0033). */
+        if (len >= 300) {
+            int found_ks = 0;
+            for (size_t k = 0; k + 1 < len; k++) {
+                if (buf[k] == 0x00 && buf[k + 1] == 0x33) { found_ks = 1; break; }
+            }
+            assert(found_ks);
+        }
         free(buf);
     }
+    /* Non-matching SessionID guarantee. */
+    uint8_t real_sid[32];
+    memset(real_sid, 0x42, sizeof(real_sid));
+    uint8_t dec[517];
+    assert(tls_build_decoy_hello_ex("www.cloudflare.com", dec, sizeof(dec), real_sid, sizeof(real_sid)) == sizeof(dec));
+    uint8_t dsid[32];
+    size_t dsid_len = 0;
+    assert(tls_extract_session_id(dec, sizeof(dec), dsid, &dsid_len) == 1 && dsid_len == 32);
+    assert(memcmp(dsid, real_sid, 32) != 0);
     /* Non-TLS traffic must not trigger mirage. */
     const uint8_t http_get[] = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
     tls_hello_info_t info;
@@ -57,32 +75,43 @@ static void test_prefix_ttl_and_split_learning(void) {
     assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 6);
     assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 0);
 
-    /* First fail with ttl_too_high lowers cached TTL from 6 -> 5. */
-    mirage_prefix_record_mirage_fail((struct sockaddr *)&p4, 1, 6);
-    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 5);
-    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 0);
+    /* Measured hop=9 derives safe TTL=7 (hop-2). */
+    mirage_prefix_store_hop((struct sockaddr *)&p4, 9);
+    int hop = 0;
+    assert(mirage_prefix_cached_hop((struct sockaddr *)&p4, &hop) == 1 && hop == 9);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 7);
 
-    /* Second consecutive fail switches prefix to prefer split. */
-    mirage_prefix_record_mirage_fail((struct sockaddr *)&p4, 1, 5);
-    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 4);
-    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 1);
+    /* Reached event steps TTL down from 7 -> 5. */
+    mirage_prefix_record_reached((struct sockaddr *)&p4, DROP_TTL, 7);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 5);
+
+    /* Reached at ttl=2 puts DROP_TTL in cooldown while IP_OPTIONS stays usable. */
+    mirage_prefix_record_reached((struct sockaddr *)&p4, DROP_TTL, 2);
+    assert(mirage_prefix_drop_usable((struct sockaddr *)&p4, DROP_TTL) == 0);
+    assert(mirage_prefix_drop_usable((struct sockaddr *)&p4, DROP_IPOPT) == 1);
 
     /* Same /24 neighbor shares learned prefix state. */
     inet_pton(AF_INET, "104.16.132.10", &p4.sin_addr);
-    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 1);
+    assert(mirage_prefix_drop_usable((struct sockaddr *)&p4, DROP_TTL) == 0);
 
-    /* Success resets failure count and restores mirage preference. */
-    mirage_prefix_record_success((struct sockaddr *)&p4, 1, 4);
-    assert(mirage_prefix_prefers_split((struct sockaddr *)&p4) == 0);
+    /* Success resets cooldown and restores TTL preference. */
+    mirage_prefix_record_success((struct sockaddr *)&p4, 1, DROP_TTL, 4);
+    assert(mirage_prefix_drop_usable((struct sockaddr *)&p4, DROP_TTL) == 1);
     assert(mirage_prefix_ttl((struct sockaddr *)&p4, 6) == 4);
+
+    /* Two DROP_IPOPT failures trigger DROP_IPOPT cooldown (without global split backoff). */
+    mirage_prefix_record_mirage_fail((struct sockaddr *)&p4, DROP_IPOPT, 0);
+    assert(mirage_prefix_drop_usable((struct sockaddr *)&p4, DROP_IPOPT) == 1);
+    mirage_prefix_record_mirage_fail((struct sockaddr *)&p4, DROP_IPOPT, 0);
+    assert(mirage_prefix_drop_usable((struct sockaddr *)&p4, DROP_IPOPT) == 0);
 
     /* IPv6 /48 prefix tracking works identically. */
     struct sockaddr_in6 p6;
     memset(&p6, 0, sizeof(p6));
     p6.sin6_family = AF_INET6;
     inet_pton(AF_INET6, "2606:4700:4700::1111", &p6.sin6_addr);
-    mirage_prefix_record_mirage_fail((struct sockaddr *)&p6, 1, 7);
-    assert(mirage_prefix_ttl((struct sockaddr *)&p6, 7) == 6);
+    mirage_prefix_record_reached((struct sockaddr *)&p6, DROP_TTL, 7);
+    assert(mirage_prefix_ttl((struct sockaddr *)&p6, 7) == 5);
     printf("PASS: test_prefix_ttl_and_split_learning\n");
 }
 
@@ -189,6 +218,7 @@ static void test_mixed_proxy_and_sni_split_e2e(void) {
     cfg.mirage.mode = MIRAGE_MODE_SPLIT;
     cfg.mirage.ttl = 6;
     cfg.mirage.auto_ttl = 1;
+    cfg.mirage.force_drop = -1;
     cfg.mirage.split_delay_ms = 2;
     strcpy(cfg.mirage.work_dir, "/tmp");
 
@@ -247,10 +277,97 @@ static void test_mixed_proxy_and_sni_split_e2e(void) {
     printf("PASS: test_mixed_proxy_and_sni_split_e2e\n");
 }
 
+static void *accept_drain_server(void *arg) {
+    int lfd = *(int *)arg;
+    while (!g_test_stop) {
+        struct pollfd pfd = { .fd = lfd, .events = POLLIN };
+        if (poll(&pfd, 1, 50) <= 0) continue;
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) continue;
+        uint8_t buf[1024];
+        ssize_t n = recv(cfd, buf, sizeof(buf), MSG_DONTWAIT);
+        (void)n;
+        close(cfd);
+    }
+    return NULL;
+}
+
+static void test_memfd_and_hop_without_tmpdir(void) {
+    int hop_port = 0;
+    int hop_lfd = bind_ephemeral(&hop_port);
+    g_test_stop = 0;
+    pthread_t hth;
+    assert(pthread_create(&hth, NULL, accept_drain_server, &hop_lfd) == 0);
+
+    struct sockaddr_in hsa;
+    memset(&hsa, 0, sizeof(hsa));
+    hsa.sin_family = AF_INET;
+    hsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    hsa.sin_port = htons((uint16_t)hop_port);
+
+    int hcli = socket(AF_INET, SOCK_STREAM, 0);
+    assert(hcli >= 0 && connect(hcli, (struct sockaddr *)&hsa, sizeof(hsa)) == 0);
+    int hop = mirage_measure_hop(hcli, (const struct sockaddr *)&hsa);
+    assert(hop >= 1);
+    close(hcli);
+    g_test_stop = 1;
+    pthread_join(hth, NULL);
+    close(hop_lfd);
+
+    int port = 0;
+    int lfd = bind_ephemeral(&port);
+    echo_args_t ea;
+    memset(&ea, 0, sizeof(ea));
+    ea.lfd = lfd;
+    pthread_t eth;
+    assert(pthread_create(&eth, NULL, echo_tls_server, &ea) == 0);
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+
+    int cli = socket(AF_INET, SOCK_STREAM, 0);
+    assert(cli >= 0);
+    assert(connect(cli, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+
+    mirage_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.mode = MIRAGE_MODE_MIRAGE;
+    cfg.ttl = 6;
+    cfg.auto_ttl = 0;
+    cfg.force_drop = -1;
+    strcpy(cfg.work_dir, "/nonexistent-android-dir-should-not-be-used");
+
+    uint8_t hello[517];
+    assert(tls_build_decoy_hello("target.example", hello, sizeof(hello)) == sizeof(hello));
+    mirage_send_result_t mr;
+    int rc = mirage_send_decoy_swap(cli, (const struct sockaddr *)&sa, hello, sizeof(hello), DROP_TTL, 6, &cfg, &mr);
+    assert(rc >= 0);
+    assert(mr.queued == 1);
+    assert(strcmp(mr.backend, "memfd+sendfile") == 0 || strcmp(mr.backend, "vmsplice+splice") == 0);
+    uint8_t sh[9];
+    assert(recv(cli, sh, sizeof(sh), MSG_WAITALL) == 9 && sh[0] == 0x16);
+    close(cli);
+
+    /* Second connection to satisfy echo_tls_server loop */
+    int cli2 = socket(AF_INET, SOCK_STREAM, 0);
+    assert(connect(cli2, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    assert(net_write_all(cli2, hello, sizeof(hello)) == 0);
+    assert(recv(cli2, sh, sizeof(sh), MSG_WAITALL) == 9);
+    close(cli2);
+
+    pthread_join(eth, NULL);
+    close(lfd);
+    printf("PASS: test_memfd_and_hop_without_tmpdir (hop=%d backend=%s)\n", hop, mr.backend);
+}
+
 int main(void) {
     test_decoy_exact_length_and_sni_parse();
     test_prefix_ttl_and_split_learning();
     test_host_port_parser();
+    test_memfd_and_hop_without_tmpdir();
     test_mixed_proxy_and_sni_split_e2e();
     printf("ALL ZERO-SNI TESTS PASSED!\n");
     return 0;

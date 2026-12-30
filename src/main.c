@@ -41,11 +41,12 @@ static void print_help(const char *prog) {
         "  --mode <MODE>          auto (mirage -> sni-split fallback), mirage, split, direct\n"
         "  --sni <HOST>           Fixed decoy SNI hostname (omit to auto-rotate CDN SNIs)\n"
         "  --ttl <1..32>          Initial low IP_TTL / IPV6_UNICAST_HOPS for decoy (default 6)\n"
-        "  --no-auto-ttl          Disable adaptive per-/24 & /48 TTL tuning\n"
+        "  --no-auto-ttl          Disable active hop probing & adaptive per-/24 & /48 TTL tuning\n"
+        "  --strict               Close connection instead of falling back to SNI-split\n"
         "  --split-delay <MS>     Delay between SNI-midpoint TCP segments (default 4 ms)\n"
         "  --timeout <MS>         Upstream TCP connect timeout (default 8000 ms)\n"
         "  --max-conns <N>        Maximum concurrent proxy sessions (default 256)\n"
-        "  --work-dir <DIR>       Temp directory fallback for unlinked mmap files (default /tmp)\n"
+        "  --work-dir <DIR>       Last-resort temp dir fallback (prefers memfd/vmsplice, then $TMPDIR)\n"
         "  --parent-pid <PID>     Exit automatically when parent PID terminates\n"
         "  --version              Print version and exit\n"
         "  --help                 Print this help and exit\n",
@@ -62,9 +63,17 @@ int main(int argc, char **argv) {
     cfg.mirage.mode = MIRAGE_MODE_AUTO;
     cfg.mirage.ttl = 6;
     cfg.mirage.auto_ttl = 1;
+    cfg.mirage.strict = 0;
+    cfg.mirage.force_drop = -1;
     cfg.mirage.split_chunk = 4;
     cfg.mirage.split_delay_ms = 4;
-    strcpy(cfg.mirage.work_dir, "/tmp");
+    const char *env_tmp = getenv("TMPDIR");
+    if (env_tmp && env_tmp[0]) {
+        strncpy(cfg.mirage.work_dir, env_tmp, sizeof(cfg.mirage.work_dir) - 1);
+        cfg.mirage.work_dir[sizeof(cfg.mirage.work_dir) - 1] = '\0';
+    } else {
+        strcpy(cfg.mirage.work_dir, "/tmp");
+    }
 
     int watch_parent = 0;
     const char *env_ppid = getenv("ALFRED_PARENT_PID");
@@ -81,6 +90,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--no-auto-ttl") == 0) {
             cfg.mirage.auto_ttl = 0;
+            continue;
+        }
+        if (strcmp(argv[i], "--strict") == 0) {
+            cfg.mirage.strict = 1;
             continue;
         }
         if (i + 1 >= argc) {

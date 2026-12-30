@@ -130,6 +130,24 @@ int tls_parse_client_hello(const uint8_t *buf, size_t len, tls_hello_info_t *inf
     return 1;
 }
 
+int tls_extract_session_id(const uint8_t *buf, size_t len, uint8_t sid_out[32], size_t *sid_len_out) {
+    if (sid_len_out) *sid_len_out = 0;
+    if (!buf || !sid_out || len < 44) return 0;
+    if (buf[0] != 0x16 || buf[1] != 0x03) return 0;
+    if (buf[5] != 0x01 && buf[5] != 0x02) return 0;
+
+    size_t rec_len = ((size_t)buf[3] << 8) | buf[4];
+    size_t rec_end = 5 + rec_len;
+    if (rec_end > len) rec_end = len;
+    size_t off = 9 + 2 + 32;
+    if (off + 1 > rec_end) return 0;
+    size_t sid_len = buf[off++];
+    if (sid_len == 0 || sid_len > 32 || off + sid_len > rec_end) return 0;
+    memcpy(sid_out, buf + off, sid_len);
+    if (sid_len_out) *sid_len_out = sid_len;
+    return 1;
+}
+
 static void put_u16(uint8_t *dst, size_t *pos, uint16_t v) {
     dst[(*pos)++] = (uint8_t)((v >> 8) & 0xFF);
     dst[(*pos)++] = (uint8_t)(v & 0xFF);
@@ -144,12 +162,10 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
     uint16_t grease_ext = pick_grease();
     uint16_t grease_grp = pick_grease();
 
-    /* Build extensions into temporary buffer first so lengths are exact. */
     uint8_t exts[512];
     size_t el = 0;
 
     if (full_browser) {
-        /* GREASE empty extension */
         put_u16(exts, &el, grease_ext);
         put_u16(exts, &el, 0);
     }
@@ -160,7 +176,7 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
     put_u16(exts, &el, 0x0000);
     put_u16(exts, &el, sni_ext_len);
     put_u16(exts, &el, sni_list_len);
-    exts[el++] = 0x00; /* host_name */
+    exts[el++] = 0x00;
     put_u16(exts, &el, (uint16_t)slen);
     memcpy(exts + el, sni, slen);
     el += slen;
@@ -182,6 +198,20 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
         put_u16(exts, &el, 0x001d);
         put_u16(exts, &el, 0x0017);
         put_u16(exts, &el, 0x0018);
+
+        /* key_share (GREASE 1-byte + X25519 32-byte random public share) */
+        uint8_t ks_rand[33];
+        mirage_random_bytes(ks_rand, sizeof(ks_rand));
+        put_u16(exts, &el, 0x0033);
+        put_u16(exts, &el, 2 + 5 + 36);
+        put_u16(exts, &el, 5 + 36);
+        put_u16(exts, &el, grease_grp);
+        put_u16(exts, &el, 1);
+        exts[el++] = ks_rand[0];
+        put_u16(exts, &el, 0x001d);
+        put_u16(exts, &el, 32);
+        memcpy(exts + el, ks_rand + 1, 32);
+        el += 32;
 
         /* ec_point_formats (uncompressed) */
         put_u16(exts, &el, 0x000b);
@@ -223,10 +253,10 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
     size_t cs_count = 0;
     if (full_browser) {
         cs_bytes[cs_count++] = grease_cs;
-        cs_bytes[cs_count++] = 0x1301; /* TLS_AES_128_GCM_SHA256 */
-        cs_bytes[cs_count++] = 0x1302; /* TLS_AES_256_GCM_SHA384 */
-        cs_bytes[cs_count++] = 0x1303; /* TLS_CHACHA20_POLY1305_SHA256 */
-        cs_bytes[cs_count++] = 0xc02f; /* ECDHE_RSA_AES_128_GCM_SHA256 */
+        cs_bytes[cs_count++] = 0x1301;
+        cs_bytes[cs_count++] = 0x1302;
+        cs_bytes[cs_count++] = 0x1303;
+        cs_bytes[cs_count++] = 0xc02f;
     } else {
         cs_bytes[cs_count++] = 0x1301;
     }
@@ -242,7 +272,6 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
         add_pad_ext = 1;
         pad_len = target_len - (min_total + 4);
     } else if (target_len != min_total) {
-        /* 1..3 bytes of slack cannot fit a 4-byte padding extension header; let caller retry compact. */
         return 0;
     }
 
@@ -252,18 +281,18 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
 
     memset(out, 0, target_len);
     size_t p = 0;
-    out[p++] = 0x16; /* Handshake */
+    out[p++] = 0x16;
     out[p++] = 0x03;
-    out[p++] = 0x01; /* Legacy TLS 1.0 record version */
+    out[p++] = 0x01;
     put_u16(out, &p, (uint16_t)rec_len);
 
-    out[p++] = 0x01; /* ClientHello */
+    out[p++] = 0x01;
     out[p++] = (uint8_t)((hs_len >> 16) & 0xFF);
     out[p++] = (uint8_t)((hs_len >> 8) & 0xFF);
     out[p++] = (uint8_t)(hs_len & 0xFF);
 
     out[p++] = 0x03;
-    out[p++] = 0x03; /* Legacy TLS 1.2 version */
+    out[p++] = 0x03;
     mirage_random_bytes(out + p, 32);
     p += 32;
 
@@ -278,22 +307,42 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t target_len
         put_u16(out, &p, cs_bytes[i]);
     }
     out[p++] = 0x01;
-    out[p++] = 0x00; /* null compression */
+    out[p++] = 0x00;
 
     put_u16(out, &p, (uint16_t)final_ext_len);
     memcpy(out + p, exts, el);
     p += el;
 
     if (add_pad_ext) {
-        put_u16(out, &p, 0x0015); /* RFC 7685 padding */
+        put_u16(out, &p, 0x0015);
         put_u16(out, &p, (uint16_t)pad_len);
         p += pad_len;
     }
     return p;
 }
 
-size_t tls_build_decoy_hello(const char *fake_sni, uint8_t *out, size_t target_len) {
-    size_t n = build_decoy_inner(fake_sni, out, target_len, 1);
-    if (n == target_len) return n;
+size_t tls_build_decoy_hello_ex(
+    const char *fake_sni,
+    uint8_t *out,
+    size_t target_len,
+    const uint8_t *real_sid,
+    size_t real_sid_len
+) {
+    for (int i = 0; i < 3; i++) {
+        size_t n = build_decoy_inner(fake_sni, out, target_len, 1);
+        if (n != target_len) break;
+        uint8_t dsid[32];
+        size_t dsid_len = 0;
+        if (!real_sid || real_sid_len == 0 ||
+            !tls_extract_session_id(out, n, dsid, &dsid_len) ||
+            dsid_len != real_sid_len ||
+            memcmp(dsid, real_sid, real_sid_len) != 0) {
+            return n;
+        }
+    }
     return build_decoy_inner(fake_sni, out, target_len, 0);
+}
+
+size_t tls_build_decoy_hello(const char *fake_sni, uint8_t *out, size_t target_len) {
+    return tls_build_decoy_hello_ex(fake_sni, out, target_len, NULL, 0);
 }
