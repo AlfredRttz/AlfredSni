@@ -1,4 +1,4 @@
-# AlfredSni
+# AlfredSni v0.1.0
 
 Ultra-lightweight (~30–45 KB stripped C11), unprivileged **zero-copy TLS SNI evasion proxy** built from scratch for **Linux (`x86_64` static musl, `aarch64`)** and **Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`)**.
 
@@ -9,6 +9,9 @@ Ultra-lightweight (~30–45 KB stripped C11), unprivileged **zero-copy TLS SNI e
 - **Full IPv4 + IPv6 Support:** handles `IP_TTL`, `IPV6_UNICAST_HOPS`, and dual-stack IPv4-mapped IPv6 sockets.
 - **TTL DNS Cache + Lean Worker Model:** 256-entry 60 s DNS cache, bounded `--max-conns` (`256`), lean `256 KB` worker stacks, clean TCP half-close (`shutdown(SHUT_WR)`), and Android/Throne parent-death watchdog (`--parent-pid` / `ALFRED_PARENT_PID`).
 - **Independent original C11 implementation:** zero external dependencies, GPL-3.0 licensed.
+
+## Downloads
+Latest prebuilt binaries (`x86_64` static musl, `aarch64`, and Android `.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`) plus `SHA256SUMS.txt` are available on the [**Releases (`v0.1.0`)**](https://github.com/AlfredRttz/AlfredSni/releases/tag/v0.1.0) page.
 
 ## Build & Test
 ```bash
